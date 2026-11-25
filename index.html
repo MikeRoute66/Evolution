@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090d12">
+  <title>Evolve // Learning Creatures</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">EV<i>O</i>LVE <small>LEARNING CREATURES</small></div>
+      <nav class="tabs" aria-label="Mode switch">
+        <button class="tab mode-transition" id="modeTransition" data-panel="evolve"><small>NEXT STEP</small>EVOLVE THIS CREATURE →</button>
+      </nav>
+      <div class="live"><i></i><span id="statusText">BUILD MODE</span></div>
+    </header>
+
+    <aside class="sidebar left">
+      <section class="panel active" data-panel-content="build">
+        <div class="mode-heading"><span>BUILD MODE</span><strong>Shape your creature</strong><p>Add joints, connect a skeleton, then give it muscles.</p></div>
+        <div class="editor-switch">
+          <button class="active" data-editor="body">BODY EDITOR</button>
+          <button data-editor="brain">BRAIN EDITOR</button>
+        </div>
+        <div data-editor-content="body">
+          <div class="eyebrow">CONSTRUCTION TOOLS</div>
+          <div class="tool-grid">
+            <button class="tool active" data-tool="select">↖ SELECT</button>
+            <button class="tool" data-tool="joint">+ JOINT</button>
+            <button class="tool" data-tool="bone">/ BONE</button>
+            <button class="tool" data-tool="muscle">~ MUSCLE</button>
+            <button class="tool" data-tool="erase">× DELETE</button>
+            <button class="tool" id="centerBody">◎ CENTER</button>
+          </div>
+          <div class="property-card" id="partProperties">
+            <h3>NO PART SELECTED</h3>
+            <p>Select a joint, bone, or muscle to edit its properties.</p>
+          </div>
+          <div class="button-row"><button id="reset">NEW</button><button id="example">HOPPER</button></div>
+          <button class="wide" id="randomBody">RANDOM CREATURE</button>
+        </div>
+        <div data-editor-content="brain" hidden>
+          <div class="eyebrow">NEURAL CONTROLLER</div>
+          <p class="copy">Click any connection in the network to change how strongly a sensor influences a muscle.</p>
+          <label class="check"><input type="checkbox" id="autoBrain" checked> Allow evolution to change weights</label>
+          <label class="check"><input type="checkbox" id="showValues" checked> Show live signal colors</label>
+          <div class="property-card" id="connectionEditor">
+            <h3>SELECT A CONNECTION</h3>
+            <p>Click a neural connection in the workspace to inspect it.</p>
+          </div>
+          <button class="wide" id="randomBrain">RANDOMIZE BRAIN</button>
+          <button class="wide quiet" id="zeroBrain">ZERO ALL WEIGHTS</button>
+        </div>
+      </section>
+
+      <section class="panel" data-panel-content="evolve">
+        <div class="mode-heading"><span>EVOLVE MODE</span><strong>Teach it to move</strong><p>Choose a goal, then watch a population search for a better brain.</p></div>
+        <div class="eyebrow">GOAL</div>
+        <label class="field">TASK<select id="task"><option value="run">Run right</option><option value="jump">Jump high</option><option value="climb">Climb stairs</option><option value="fly">Fly</option></select></label>
+        <div class="eyebrow settings-title">TRAINING SETTINGS</div>
+        <label class="field">POPULATION<input id="population" type="number" min="1" max="500" step="1" inputmode="numeric" value="12"></label>
+        <label class="range">MUTATION <output id="mutOut">18%</output><input id="mutation" type="range" min="1" max="50" value="18"></label>
+        <label class="field">TIME PER CREATURE (SECONDS)<input id="genTime" type="number" min="1" max="3600" step="1" inputmode="numeric" value="4"></label>
+        <label class="range">TRAINING SPEED <output id="speedOut">1×</output><input id="simSpeed" type="range" min="1" max="8" value="1"></label>
+        <label class="check"><input type="checkbox" id="elitism" checked> Keep best two creatures</label>
+        <button class="primary wide hero-action" id="startEvolution">START GENERATION 001</button>
+        <button class="wide" id="testCreature">TEST CURRENT BRAIN</button>
+        <details class="utility-drawer">
+          <summary>HISTORY &amp; SAVE</summary>
+          <div class="eyebrow">GENERATION ARCHIVE</div>
+          <div class="history-nav"><button id="prevGen">←</button><strong id="historyLabel">CURRENT</strong><button id="nextGen">→</button></div>
+          <button class="wide" id="restoreGeneration">RESTORE THIS BRAIN</button>
+          <div class="divider"></div>
+          <div class="button-row"><button id="saveLocal">SAVE</button><button id="loadLocal">LOAD</button></div>
+          <div class="button-row"><button id="exportData">EXPORT</button><button id="importData">IMPORT</button></div>
+          <input type="file" id="fileInput" accept="application/json" hidden>
+        </details>
+      </section>
+    </aside>
+
+    <main class="workspace">
+      <canvas id="world"></canvas>
+      <canvas id="brainCanvas" hidden></canvas>
+      <div class="hud evolution-hud" id="evolutionHud" hidden>
+        <div><small>GENERATION</small><strong id="hudGeneration">001</strong></div>
+        <div><small>POPULATION</small><strong id="hudCandidate">12 ACTIVE</strong></div>
+        <div><small>TIME LEFT</small><strong id="hudTime">04.0</strong></div>
+        <div><small>BEST FITNESS</small><strong id="hudBest">0.000</strong></div>
+      </div>
+      <div class="hud population-switch" id="populationSwitch" hidden>
+        <span>WATCH</span><button class="active" data-display="focus">ONE CREATURE</button><button data-display="population">WHOLE POPULATION</button>
+      </div>
+      <div class="hud sim-controls" hidden>
+        <button id="restart">↺</button><button id="playPause" class="primary">▶ PLAY</button><button id="step">STEP</button>
+      </div>
+      <div class="progress"><i id="progressBar"></i></div>
+    </main>
+
+    <aside class="sidebar right">
+      <div class="eyebrow">ORGANISM READOUT</div>
+      <dl class="metrics">
+        <div><dt>GENERATION</dt><dd id="generation">000</dd></div>
+        <div><dt>POPULATION</dt><dd id="candidate">-- / --</dd></div>
+        <div><dt>FITNESS</dt><dd id="fitness">0.000</dd></div>
+        <div><dt>BEST</dt><dd id="best">0.000</dd></div>
+        <div><dt>BODY</dt><dd id="parts">0J · 0B · 0M</dd></div>
+      </dl>
+      <div class="divider"></div>
+      <div class="eyebrow">VIEW MODE</div>
+      <div class="view-grid">
+        <button class="view active" data-view="body">BODY</button><button class="view" data-view="xray">X-RAY</button>
+        <button class="view" data-view="activity">ACTIVITY</button><button class="view" data-view="brain">BRAIN</button>
+      </div>
+      <label class="check"><input type="checkbox" id="showTrail"> Motion trail</label>
+      <label class="check"><input type="checkbox" id="showGhosts"> Previous best ghosts</label>
+      <label class="field">CAMERA<select id="cameraMode"><option value="fixed">Fixed laboratory</option><option value="follow">Follow creature</option><option value="overview">Overview</option></select></label>
+      <div class="divider"></div>
+      <div class="eyebrow">FITNESS LINEAGE</div>
+      <svg id="fitnessChart" class="chart" viewBox="0 0 230 116" preserveAspectRatio="none" aria-label="Fitness history"></svg>
+      <div class="legend"><span><i class="joint-dot"></i>JOINT</span><span><i class="bone-dot"></i>BONE</span><span><i class="muscle-dot"></i>MUSCLE</span><span><i class="wing-dot"></i>WING</span></div>
+    </aside>
+
+    <footer><span id="helpText">SELECT: drag joints or click parts to edit</span><span>SPACE PLAY/PAUSE</span><span>DEL REMOVE · 1 BUILD · 2 EVOLVE</span></footer>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
