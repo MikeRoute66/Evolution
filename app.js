@@ -15,6 +15,10 @@ const FIXED_STEP = 1000 / 120;
 const STEP_RATIO = FIXED_STEP / (1000 / 60);
 const GRAVITY_SCALE = STEP_RATIO * STEP_RATIO;
 const FIXED_DRAG = Math.pow(.993, STEP_RATIO);
+const GRAVITY = .34 * GRAVITY_SCALE;
+const STEP_SECONDS = FIXED_STEP / 1000;
+const AIR_DENSITY = 1.225;
+const WING_CHORD = .2; // meters
 const FLOOR_VELOCITY_RETENTION = Math.pow(.82, STEP_RATIO);
 const MUSCLE_MAX_FORCE = 1.2;
 const DISTANCE_UNIT = 65;
@@ -45,7 +49,7 @@ const state = {
   task: "run", elapsed: 0, generation: 0, best: 0, fitness: 0,
   body: { points: [], links: [] }, initial: [], selected: null, linkStart: null,
   brain: null, activations: { inputs: [], hidden: [], outputs: [] }, selectedConnection: null,
-  population: [], simulations: [], ghostSimulations: [], scores: [], archive: [], taskProfiles: {}, historyIndex: -1, trail: [], cameraX: 0, cameraY: 0,
+  population: [], simulations: [], ghostSimulations: [], scores: [], archive: [], taskProfiles: {}, historyIndex: -1, trail: [], cameraX: 0, cameraY: 0, cameraZoom: 1,
   furthestX: [], drag: null, message: "Drag joints to reshape the hopper."
 };
 
@@ -148,7 +152,7 @@ function resetPhysics() {
   state.body.points.forEach((p, i) => { const q = state.initial[i]; if (!q) return; Object.assign(p, { x: q.x, y: q.y, px: q.x, py: q.y, lx: q.x, ly: q.y }); });
   placeAboveTerrain(state.body.points);
   physicsAccumulator = 0; renderAlpha = 1;
-  state.elapsed = 0; state.fitness = 0; state.trail = []; state.cameraX = 0; state.cameraY = 0;
+  state.elapsed = 0; state.fitness = 0; state.trail = []; state.cameraX = 0; state.cameraY = 0; state.cameraZoom = 1;
   state.runStart = center(); state.maxHeight = 0; state.furthestX = state.body.points.map(p => p.x);
 }
 function saveTaskProgress() {
@@ -311,7 +315,6 @@ function solveBoneConstraint(link, points, preserveVelocity = false) {
     a.px += correctionAX; a.py += correctionAY;
     b.px += correctionBX; b.py += correctionBY;
   }
-  if (link.wing) { const lift = clamp(Math.abs((a.y - a.py) - (b.y - b.py)) * .035, 0, .22) * GRAVITY_SCALE; a.y -= lift; b.y -= lift; }
 }
 function solveTerrainConstraints(points) {
   let hadGroundContact = false, constrainedBones = new Set();
@@ -368,20 +371,58 @@ function conserveAngularMomentum(points, targetMomentum) {
     p.py -= angularVelocityCorrection * (p.x - cx);
   });
 }
+function integrateMotion(points) {
+  let airDisplacement;
+  for (const link of state.body.links) {
+    if (link.type !== "bone" || !link.wing) continue;
+    const a = points[link.a], b = points[link.b];
+    const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const tx = dx / length, ty = dy / length;
+    const halfArea = length / DISTANCE_UNIT * WING_CHORD / 2;
+    const ax = a.x - a.px, ay = a.y - a.py, bx = b.x - b.px, by = b.y - b.py;
+    airDisplacement ??= [];
+    const forceA = airDisplacement[link.a] ??= { x: 0, y: 0 };
+    const forceB = airDisplacement[link.b] ??= { x: 0, y: 0 };
+    // Sample each half of the wing so rotation creates local airflow and torque.
+    for (let t = .25; t < 1; t += .5) {
+      const vx = (ax * (1 - t) + bx * t) / (DISTANCE_UNIT * STEP_SECONDS);
+      const vy = (ay * (1 - t) + by * t) / (DISTANCE_UNIT * STEP_SECONDS);
+      const speed = Math.hypot(vx, vy);
+      if (!speed) continue;
+      const ux = vx / speed, uy = vy / speed;
+      const along = ux * tx + uy * ty, across = uy * tx - ux * ty;
+      const lift = 2 * along * across;
+      const drag = .05 + 1.5 * across * across;
+      const dynamicForce = .5 * AIR_DENSITY * speed * speed * halfArea;
+      // Limit each sample?s impulse for stability at extreme speeds.
+      const inverseMass = (1 - t) ** 2 / a.mass + t ** 2 / b.mass;
+      const magnitude = Math.min(dynamicForce, .25 * speed / (STEP_SECONDS * inverseMass * Math.hypot(lift, drag)));
+      const displacement = magnitude * STEP_SECONDS ** 2 * DISTANCE_UNIT;
+      const fx = displacement * (uy * lift - ux * drag);
+      const fy = displacement * (-ux * lift - uy * drag);
+      forceA.x += fx * (1 - t); forceA.y += fy * (1 - t);
+      forceB.x += fx * t; forceB.y += fy * t;
+    }
+  }
+  points.forEach((p, i) => {
+    p.lx = p.x; p.ly = p.y;
+    const vx = (p.x - p.px) * FIXED_DRAG, vy = (p.y - p.py) * FIXED_DRAG;
+    const air = airDisplacement?.[i];
+    p.px = p.x; p.py = p.y;
+    p.x += vx + (air ? air.x / p.mass : 0);
+    p.y += vy + GRAVITY + (air ? air.y / p.mass : 0);
+  });
+}
 function physicsStep(dt) {
   if (!state.body.points.length) return;
   state.elapsed += dt;
   const outputs = brainForward(state.elapsed);
-  const gravity = (state.task === "fly" ? .18 : .34) * GRAVITY_SCALE;
-  state.body.points.forEach(p => {
-    p.lx = p.x; p.ly = p.y;
-    const vx = (p.x - p.px) * FIXED_DRAG, vy = (p.y - p.py) * FIXED_DRAG;
-    p.px = p.x; p.py = p.y; p.x += vx; p.y += vy + gravity;
-  });
+  integrateMotion(state.body.points);
   const airborneMomentum = angularMomentum(state.body.points);
   muscles().forEach((muscle, index) => applyMuscleForce(muscle, state.body.points, outputs[index] || 0));
   const hadGroundContact = solveTerrainConstraints(state.body.points);
-  if (!hadGroundContact && !state.body.links.some(link => link.type === "bone" && link.wing)) conserveAngularMomentum(state.body.points, airborneMomentum);
+  if (!hadGroundContact) conserveAngularMomentum(state.body.points, airborneMomentum);
   state.body.links.forEach(link => {
     if (link.type === "bone") applyBoneTerrainFriction(link, state.body.points);
   });
@@ -431,7 +472,7 @@ function createSimulation(brain, index) {
 function resetPopulationSimulations(resetClock = true) {
   state.simulations = state.population.map((brain, index) => createSimulation(brain, index));
   state.ghostSimulations = state.archive.slice(-4).map(entry => ({ ...createSimulation(entry.brain, -1), generation: entry.generation }));
-  state.elapsed = 0; state.cameraX = 0; state.cameraY = 0; state.trail = [];
+  state.elapsed = 0; state.cameraX = 0; state.cameraY = 0; state.cameraZoom = 1; state.trail = [];
   if (resetClock) { physicsAccumulator = 0; renderAlpha = 1; }
 }
 function forwardSimulation(sim, t) {
@@ -446,12 +487,12 @@ function forwardSimulation(sim, t) {
   sim.activations = { inputs, hidden, outputs }; return outputs;
 }
 function stepSimulation(sim, dt) {
-  const outputs = forwardSimulation(sim, state.elapsed), gravity = (state.task === "fly" ? .18 : .34) * GRAVITY_SCALE;
-  sim.points.forEach(p => { p.lx = p.x; p.ly = p.y; const vx = (p.x - p.px) * FIXED_DRAG, vy = (p.y - p.py) * FIXED_DRAG; p.px = p.x; p.py = p.y; p.x += vx; p.y += vy + gravity; });
+  const outputs = forwardSimulation(sim, state.elapsed);
+  integrateMotion(sim.points);
   const airborneMomentum = angularMomentum(sim.points);
   muscles().forEach((muscle, index) => applyMuscleForce(muscle, sim.points, outputs[index] || 0));
   const hadGroundContact = solveTerrainConstraints(sim.points);
-  if (!hadGroundContact && !state.body.links.some(link => link.type === "bone" && link.wing)) conserveAngularMomentum(sim.points, airborneMomentum);
+  if (!hadGroundContact) conserveAngularMomentum(sim.points, airborneMomentum);
   state.body.links.forEach(link => {
     if (link.type === "bone") applyBoneTerrainFriction(link, sim.points);
   });
@@ -512,48 +553,59 @@ function switchTask(task) {
   refreshHistoryLabel();
 }
 
-function worldToScreen(p) {
+function renderPosition(p) {
   const previousX = Number.isFinite(p.lx) ? p.lx : p.x, previousY = Number.isFinite(p.ly) ? p.ly : p.y;
-  return { x: previousX + (p.x - previousX) * renderAlpha - state.cameraX, y: previousY + (p.y - previousY) * renderAlpha - state.cameraY };
+  return { x: previousX + (p.x - previousX) * renderAlpha, y: previousY + (p.y - previousY) * renderAlpha };
+}
+function worldToScreen(p) {
+  const { x, y } = renderPosition(p);
+  return { x: (x - state.cameraX) * state.cameraZoom, y: (y - state.cameraY) * state.cameraZoom };
 }
 function drawEnvironment() {
   const grad = ctx.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "#111c25"); grad.addColorStop(1, "#0b131a"); ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
   const originX = state.evolving && state.simulations.length ? state.simulations[0].start.x : state.runStart?.x || 0;
-  const baselineWorldY = H - 70, baselineY = baselineWorldY - state.cameraY, halfUnit = DISTANCE_UNIT / 2;
+  const zoom = state.cameraZoom;
+  const baselineY = (H - 70 - state.cameraY) * zoom;
+  const tickStride = Math.max(1, Math.ceil(42 / (DISTANCE_UNIT * zoom)));
+  const tickUnit = DISTANCE_UNIT * tickStride, halfUnit = tickUnit / 2;
   const firstMinor = Math.floor((state.cameraX - originX) / halfUnit) - 1;
-  const lastMinor = Math.ceil((state.cameraX + W - originX) / halfUnit) + 1;
+  const lastMinor = Math.ceil((state.cameraX + W / zoom - originX) / halfUnit) + 1;
   for (let i = firstMinor; i <= lastMinor; i++) {
-    const x = originX + i * halfUnit - state.cameraX, major = i % 2 === 0;
+    const x = (originX + i * halfUnit - state.cameraX) * zoom, major = i % 2 === 0;
     ctx.strokeStyle = major ? "#29404d" : "#1b2b35"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, clamp(baselineY, 0, H)); ctx.stroke();
   }
-  const firstHeightMinor = Math.max(1, Math.floor((baselineY - H) / halfUnit) - 1);
-  const lastHeightMinor = Math.ceil(baselineY / halfUnit) + 1;
+  const firstHeightMinor = Math.max(1, Math.floor((baselineY - H) / (halfUnit * zoom)) - 1);
+  const lastHeightMinor = Math.ceil(baselineY / (halfUnit * zoom)) + 1;
   for (let i = firstHeightMinor; i <= lastHeightMinor; i++) {
-    const y = baselineY - i * halfUnit, major = i % 2 === 0;
+    const y = baselineY - i * halfUnit * zoom, major = i % 2 === 0;
     if (y < 0 || y > H) continue;
     ctx.strokeStyle = major ? "#29404d" : "#1b2b35"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
   }
   if (state.task === "climb") {
-    ctx.fillStyle = "#070b0e"; const start = W * .48 - state.cameraX;
+    ctx.fillStyle = "#070b0e"; const start = (W * .48 - state.cameraX) * zoom;
     ctx.beginPath(); ctx.moveTo(-5, H + 100); ctx.lineTo(-5, baselineY); ctx.lineTo(start, baselineY);
-    for (let i = 0; i < STAIR_COUNT; i++) { ctx.lineTo(start + i * STAIR_WIDTH, baselineY - i * STAIR_HEIGHT); ctx.lineTo(start + (i + 1) * STAIR_WIDTH, baselineY - i * STAIR_HEIGHT); }
-    ctx.lineTo(W + 10, baselineY - (STAIR_COUNT - 1) * STAIR_HEIGHT); ctx.lineTo(W + 10, H + 100); ctx.fill();
+    for (let i = 0; i < STAIR_COUNT; i++) { ctx.lineTo(start + i * STAIR_WIDTH * zoom, baselineY - i * STAIR_HEIGHT * zoom); ctx.lineTo(start + (i + 1) * STAIR_WIDTH * zoom, baselineY - i * STAIR_HEIGHT * zoom); }
+    ctx.lineTo(W + 10, baselineY - (STAIR_COUNT - 1) * STAIR_HEIGHT * zoom); ctx.lineTo(W + 10, H + 100); ctx.fill();
   } else if (baselineY < H) { ctx.fillStyle = "#070b0e"; ctx.fillRect(0, Math.max(0, baselineY), W, H - Math.max(0, baselineY)); }
-  if (state.task === "fly") { ctx.strokeStyle = "#5cd9e833"; for (let i = 0; i < 4; i++) { const y = H - 150 - i * 78 - state.cameraY; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); } }
+  if (state.task === "fly") { ctx.strokeStyle = "#5cd9e833"; for (let i = 0; i < 4; i++) { const y = (H - 150 - i * 78 - state.cameraY) * zoom; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); } }
   ctx.fillStyle = "#78909d"; ctx.font = "500 9px DM Mono"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
-  const firstMajor = Math.floor((state.cameraX - originX) / DISTANCE_UNIT) - 1;
-  const lastMajor = Math.ceil((state.cameraX + W - originX) / DISTANCE_UNIT) + 1;
+  const firstMajor = Math.floor((state.cameraX - originX) / tickUnit);
+  const lastMajor = Math.ceil((state.cameraX + W / zoom - originX) / tickUnit);
   for (let i = firstMajor; i <= lastMajor; i++) {
-    const x = originX + i * DISTANCE_UNIT - state.cameraX;
+    const x = (originX + i * tickUnit - state.cameraX) * zoom;
     if (x < -24 || x > W + 24) continue;
-    ctx.fillText(i === 0 ? "0m" : `${i > 0 ? "+" : ""}${i}m`, x, baselineY - 7);
+    ctx.fillText(i === 0 ? "0m" : `${i > 0 ? "+" : ""}${i * tickStride}m`, x, baselineY - 7);
   }
   ctx.textAlign = "left"; ctx.textBaseline = "middle";
-  const firstHeight = Math.max(1, Math.floor((baselineY - H) / DISTANCE_UNIT));
-  const lastHeight = Math.ceil(baselineY / DISTANCE_UNIT);
-  for (let meters = firstHeight; meters <= lastHeight; meters++) { const y = baselineY - meters * DISTANCE_UNIT; if (y > 8 && y < H - 8) ctx.fillText(`${meters}m`, 8, y); }
+  const tickHeight = tickUnit * zoom;
+  const firstHeight = Math.max(1, Math.floor((baselineY - H) / tickHeight));
+  const lastHeight = Math.ceil(baselineY / tickHeight);
+  for (let i = firstHeight; i <= lastHeight; i++) {
+    const y = baselineY - i * tickHeight;
+    if (y > 8 && y < H - 8) ctx.fillText(`${i * tickStride}m`, 8, y);
+  }
 }
 function drawGhosts() {
   if (!$("#showGhosts").checked) return;
@@ -574,10 +626,8 @@ function drawBody() {
   });
   state.body.points.forEach((p, i) => { const s = worldToScreen(p); ctx.beginPath(); ctx.arc(s.x, s.y, state.view === "xray" ? 6 : p.radius + p.mass * 2, 0, Math.PI * 2); ctx.fillStyle = state.selected?.kind === "point" && state.selected.index === i ? "#c9f45b" : "#ff7657"; ctx.fill(); ctx.strokeStyle = "#090d12"; ctx.lineWidth = 2; ctx.stroke(); if (state.view === "xray") { ctx.fillStyle = "#dbe5e3"; ctx.font = "9px DM Mono"; ctx.fillText(i, s.x + 9, s.y - 8); } });
 }
-function drawPopulationOverview() {
-  if (!state.simulations.length) { drawBody(); return; }
+function drawPopulationOverview(leader) {
   const palette = ["#ff7657", "#5cd9e8", "#c9f45b", "#ffbd5c", "#d590ff", "#7aa7ff"];
-  const leader = state.simulations.reduce((best, sim) => sim.fitness > best.fitness ? sim : best, state.simulations[0]);
   state.simulations.forEach(sim => drawSimulationCreature(sim, palette[sim.index % palette.length], sim === leader ? .95 : .42, sim === leader));
 }
 function drawSimulationCreature(sim, color, alpha = 1, highlighted = false, ghost = false) {
@@ -603,23 +653,43 @@ function drawEvolutionGhosts() {
   const colors = ["#526f7b", "#648895", "#77a2ae", "#8fb8c6"];
   state.ghostSimulations.forEach((sim, index, all) => drawSimulationCreature(sim, colors[index + colors.length - all.length], .22 + index / all.length * .24, false, true));
 }
-function drawWorld() {
+function updateCamera(mode, leader, frameSeconds) {
+  if (mode === "fixed" || state.tab !== "evolve") {
+    state.cameraX = 0; state.cameraY = 0; state.cameraZoom = 1;
+    return;
+  }
+  const tracked = mode === "overview" && leader && state.display === "population"
+    ? state.simulations : [leader || state.body];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const creature of tracked) {
+    for (const p of creature.points) {
+      const { x, y } = renderPosition(p);
+      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+    }
+  }
+  if (!Number.isFinite(minX) || W <= 0 || H <= 0) return;
+
+  const marginX = Math.min(48, W / 4), marginY = Math.min(48, H / 4);
+  const zoom = Math.min(1, (W - 2 * marginX) / (maxX - minX), (H - 2 * marginY) / (maxY - minY));
+  const blend = 1 - Math.exp(-6 * frameSeconds);
+  state.cameraZoom = Math.min(zoom, state.cameraZoom + (zoom - state.cameraZoom) * blend);
+  const scale = state.cameraZoom;
+  const targetX = (minX + maxX) / 2 - W * (mode === "follow" ? .4 : .5) / scale;
+  const targetY = (minY + maxY) / 2 - H / (2 * scale);
+  state.cameraX = clamp(state.cameraX + (targetX - state.cameraX) * blend,
+    maxX - (W - marginX) / scale, minX - marginX / scale);
+  state.cameraY = clamp(state.cameraY + (targetY - state.cameraY) * blend,
+    maxY - (H - marginY) / scale, minY - marginY / scale);
+}
+function drawWorld(frameSeconds) {
   ctx.clearRect(0, 0, W, H);
-  const cameraMode = $("#cameraMode").value;
   const leader = state.evolving && state.simulations.length ? state.simulations.reduce((best, sim) => sim.fitness > best.fitness ? sim : best, state.simulations[0]) : null;
-  const trackedCenter = leader ? centerOf(leader.points) : center();
-  const trackedStart = leader?.start || state.runStart || trackedCenter;
-  if (cameraMode === "follow" && state.running) {
-    state.cameraX += ((trackedCenter.x - W * .4) - state.cameraX) * .04;
-    state.cameraY += ((trackedCenter.y - H * .5) - state.cameraY) * .04;
-  } else if (cameraMode === "overview") {
-    state.cameraX += (((trackedCenter.x + trackedStart.x) * .5 - W * .5) - state.cameraX) * .04;
-    state.cameraY += (((trackedCenter.y + trackedStart.y) * .5 - H * .5) - state.cameraY) * .04;
-  } else if (cameraMode === "fixed") { state.cameraX *= .9; state.cameraY *= .9; }
+  updateCamera($("#cameraMode").value, leader, frameSeconds);
   drawEnvironment();
   if (state.evolving && state.simulations.length) {
     drawEvolutionGhosts();
-    if (state.display === "population") drawPopulationOverview();
+    if (state.display === "population") drawPopulationOverview(leader);
     else drawSimulationCreature(leader, "#c9f45b", 1, true);
   } else drawBody();
 }
@@ -851,9 +921,12 @@ function backgroundTick() {
   advanceSimulation(Date.now(), true);
   updateUI();
 }
-function loop() {
+let previousFrame = null;
+function loop(frameTime) {
+  const frameSeconds = previousFrame === null ? 0 : (frameTime - previousFrame) / 1000;
+  previousFrame = frameTime;
   advanceSimulation(Date.now());
-  drawWorld(); drawBrain(); updateUI(); requestAnimationFrame(loop);
+  drawWorld(frameSeconds); drawBrain(); updateUI(); requestAnimationFrame(loop);
 }
 
 let backgroundClock = null, fallbackClock = null;
