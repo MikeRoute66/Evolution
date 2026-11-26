@@ -645,7 +645,10 @@ function drawSimulationCreature(sim, color, alpha = 1, highlighted = false, ghos
   sim.points.forEach(p => { const s = worldToScreen(p); ctx.fillStyle = ghost ? "#0d151c" : color; ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(s.x, s.y, highlighted ? 7 : 5, 0, Math.PI * 2); ctx.fill(); if (ghost) ctx.stroke(); });
   const c = worldToScreen(centerOf(sim.points)); ctx.setLineDash([]); ctx.fillStyle = color; ctx.textAlign = "center";
   ctx.font = ghost ? "8px DM Mono" : "500 16px DM Mono";
-  ctx.fillText(ghost ? `GEN ${String(sim.generation).padStart(3, "0")}` : `#${String(sim.index + 1).padStart(2, "0")}`, c.x, c.y - 55);
+  const label = sim.generation === undefined
+    ? `#${String(sim.index + 1).padStart(2, "0")}`
+    : `GEN ${String(sim.generation).padStart(3, "0")}`;
+  ctx.fillText(label, c.x, c.y - 55);
   ctx.restore();
 }
 function drawEvolutionGhosts() {
@@ -653,13 +656,13 @@ function drawEvolutionGhosts() {
   const colors = ["#526f7b", "#648895", "#77a2ae", "#8fb8c6"];
   state.ghostSimulations.forEach((sim, index, all) => drawSimulationCreature(sim, colors[index + colors.length - all.length], .22 + index / all.length * .24, false, true));
 }
-function updateCamera(mode, leader, frameSeconds) {
+function updateCamera(mode, subject, frameSeconds) {
   if (mode === "fixed" || state.tab !== "evolve") {
     state.cameraX = 0; state.cameraY = 0; state.cameraZoom = 1;
     return;
   }
-  const tracked = mode === "overview" && leader && state.display === "population"
-    ? state.simulations : [leader || state.body];
+  const tracked = mode === "overview" && subject && state.display === "population"
+    ? state.simulations : [subject || state.body];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const creature of tracked) {
     for (const p of creature.points) {
@@ -684,14 +687,27 @@ function updateCamera(mode, leader, frameSeconds) {
 }
 function drawWorld(frameSeconds) {
   ctx.clearRect(0, 0, W, H);
-  const leader = state.evolving && state.simulations.length ? state.simulations.reduce((best, sim) => sim.fitness > best.fitness ? sim : best, state.simulations[0]) : null;
-  updateCamera($("#cameraMode").value, leader, frameSeconds);
+  const showPopulation = state.evolving && state.display === "population";
+  const leader = showPopulation && state.simulations.length
+    ? state.simulations.reduce((best, sim) => sim.fitness > best.fitness ? sim : best)
+    : null;
+  const previousWinner = state.evolving && !showPopulation ? state.ghostSimulations.at(-1) : null;
+  updateCamera($("#cameraMode").value, leader || previousWinner, frameSeconds);
   drawEnvironment();
-  if (state.evolving && state.simulations.length) {
+  if (!state.evolving) {
+    drawBody();
+  } else if (showPopulation) {
     drawEvolutionGhosts();
-    if (state.display === "population") drawPopulationOverview(leader);
-    else drawSimulationCreature(leader, "#c9f45b", 1, true);
-  } else drawBody();
+    drawPopulationOverview(leader);
+  } else if (previousWinner) {
+    drawSimulationCreature(previousWinner, "#c9f45b", 1, true);
+  } else {
+    ctx.fillStyle = "#d8e1df";
+    ctx.font = "500 14px DM Mono";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Waiting for the first generation to finish", W / 2, H / 2);
+  }
 }
 
 function brainLayout() {
